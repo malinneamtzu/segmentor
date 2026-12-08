@@ -85,6 +85,7 @@ function updateAxes(now) {
 }
 let flash = 0;          // strobe effect: set on every hit, fades per frame
 let lastHitAt = -1e9;   // for Laser trace and Scramble
+let hits = 0;           // counts every hit; SVG effects reshuffle on it
 function trigger(i, vel = 1, { sound = true } = {}) {
   const a = axes[i];
   if (!a) return;
@@ -92,6 +93,7 @@ function trigger(i, vel = 1, { sound = true } = {}) {
   a.at = performance.now();
   flash = 1;
   lastHitAt = a.at;
+  hits++;
   if (sound) playPad(i, vel);
   flashPad(i);
 }
@@ -147,7 +149,9 @@ function shape(g) {
 
 // TrueType outlines: quadratic curves, where two off-curve points in a row
 // have an invisible on-curve point halfway between them.
-function tracePath(path, g, tx) {
+// With `rec`, every contour is also kept as a list of screen points
+// (curves cut into 4 straight pieces), for the SVG effects.
+function tracePath(path, g, tx, rec) {
   const pts = g.out, on = g.on;
   let start = 0;
   for (const end of g.ends) {
@@ -162,23 +166,35 @@ function tracePath(path, g, tx) {
     let sx, sy;
     if (first < 0) { first = 0; sx = (X(0) + X(1)) / 2; sy = (Y(0) + Y(1)) / 2; }
     else { sx = X(first); sy = Y(first); }
-    path.moveTo(...tx(sx, sy));
+    let last = tx(sx, sy);
+    path.moveTo(last[0], last[1]);
+    const poly = rec ? [last[0], last[1]] : null;
+    const line = (e) => { path.lineTo(e[0], e[1]); if (poly) poly.push(e[0], e[1]); last = e; };
+    const quad = (c, e) => {
+      path.quadraticCurveTo(c[0], c[1], e[0], e[1]);
+      if (poly) for (let q = 1; q <= 4; q++) {
+        const u = q / 4, v = 1 - u;
+        poly.push(v * v * last[0] + 2 * v * u * c[0] + u * u * e[0], v * v * last[1] + 2 * v * u * c[1] + u * u * e[1]);
+      }
+      last = e;
+    };
     let cx = null, cy = null;
     for (let s = 1; s <= n; s++) {
       const k = first + s;
       const x = X(k), y = Y(k);
       if (ON(k)) {
-        if (cx === null) path.lineTo(...tx(x, y));
-        else { path.quadraticCurveTo(...tx(cx, cy), ...tx(x, y)); cx = null; }
+        if (cx === null) line(tx(x, y));
+        else { quad(tx(cx, cy), tx(x, y)); cx = null; }
       } else if (cx === null) { cx = x; cy = y; }
       else {
         const mx = (cx + x) / 2, my = (cy + y) / 2;
-        path.quadraticCurveTo(...tx(cx, cy), ...tx(mx, my));
+        quad(tx(cx, cy), tx(mx, my));
         cx = x; cy = y;
       }
     }
-    if (cx !== null) path.quadraticCurveTo(...tx(cx, cy), ...tx(sx, sy));
+    if (cx !== null) quad(tx(cx, cy), tx(sx, sy));
     path.closePath();
+    if (poly && poly.length >= 6) rec.push(poly);
     start = end + 1;
   }
 }
@@ -208,6 +224,7 @@ function layout(font, text) {
 function buildPath(font, text, t, energy) {
   const L = layout(font, text);
   const path = new Path2D();
+  const polys = svgActive() ? [] : null;
   const caret = { x: W / 2, y: L.top };
   const cx = W / 2, cy = H / 2;
   const waveAmt = fxOn.wave ? fxAmt.wave : 0;
@@ -254,7 +271,7 @@ function buildPath(font, text, t, energy) {
           return glob(X, Y);
         };
         sg.g.out.set(sg.pts);
-        tracePath(path, sg.g, tx);
+        tracePath(path, sg.g, tx, polys);
         x += sg.w * L.s;
         gi++;
       }
@@ -264,7 +281,9 @@ function buildPath(font, text, t, energy) {
   });
   const top = L.top - font.capH * L.s, bottom = L.top + (L.lines.length - 1) * L.lineH * L.s;
   caretPos = { x: caret.x, y: caret.y, h: font.capH * L.s };
-  return { path, top, bottom, left: isFinite(left) ? left : W / 2, right: isFinite(right) ? right : W / 2, capH: font.capH * L.s };
+  const P = { path, polys, top, bottom, left: isFinite(left) ? left : W / 2, right: isFinite(right) ? right : W / 2, capH: font.capH * L.s };
+  if (polys && reshape(P, t, energy)) P.path = polyPath(P.polys);
+  return P;
 }
 
 // Plain fill or outline (1 pt = 1.333 css px)
@@ -317,7 +336,9 @@ function paintType(c, P, ink, back, t, now, energy) {
     if (!fxOn.neon) { c.shadowColor = col; c.shadowBlur = 6 * DPR; }
     paint(c, P.path, col, false);
     c.setLineDash([]);
-  } else paint(c, P.path, col, settings.fill);
+  } else if (fxOn.dash) paintDash(c, P, col, t, energy);
+  else if (svgFillOn()) paintSvgFill(c, P, col, t, energy);
+  else paint(c, P.path, col, settings.fill);
   c.restore();
 }
 
@@ -530,9 +551,409 @@ const EFFECTS = [
   { id: "rain", name: "Code rain", amt: 0.5 },
   { id: "mirror", name: "Mirror", amt: 0.5, hint: "past half: four-way" },
   { id: "invert", name: "Invert", amt: 1 },
+  // SVG: vector effects on the letter outlines, inspired by Käik's
+  // "Ultimate SVG Transforming Mechanism" (kaik.pictures/uvtm)
+  { group: "SVG" },
+  { id: "halftone", name: "Halftone", amt: 0.35, svg: "fill", hint: "slider: dot size" },
+  { id: "hatch", name: "Hatch", amt: 0.3, svg: "fill" },
+  { id: "stripes", name: "Stripes", amt: 0.4, svg: "fill" },
+  { id: "contour", name: "Contour", amt: 0.3, svg: "fill", hint: "lines inside" },
+  { id: "stipple", name: "Stipple", amt: 0.5, svg: "fill" },
+  { id: "border", name: "Border", amt: 0.4, svg: "back", hint: "lines outside" },
+  { id: "shadow", name: "Line shadow", amt: 0.5, svg: "back" },
+  { id: "ghost", name: "Ghost", amt: 0.5, svg: "back" },
+  { id: "blob", name: "Blob", amt: 0.4, svg: "back" },
+  { id: "dash", name: "Marching dash", amt: 0.4, svg: "line" },
+  { id: "beads", name: "Beads", amt: 0.4, svg: "front" },
+  { id: "stitch", name: "Stitch", amt: 0.4, svg: "front" },
+  { id: "blast", name: "Blast", amt: 0.5, svg: "front" },
+  { id: "drip", name: "Drip", amt: 0.5, svg: "front" },
+  { id: "web", name: "Web", amt: 0.4, svg: "front" },
+  { id: "zap", name: "Zap", amt: 0.5, svg: "front", hint: "on hits" },
+  { id: "ripple", name: "Ripple", amt: 0.5, svg: "shape" },
+  { id: "twist", name: "Twist", amt: 0.5, svg: "shape" },
+  { id: "scatter", name: "Scatter", amt: 0.5, svg: "shape", hint: "on hits" },
+  { id: "circuit", name: "Circuit", amt: 0.4, svg: "shape", hint: "slider: grid" },
 ];
 const fxOn = Object.fromEntries(EFFECTS.filter((e) => e.id).map((e) => [e.id, false]));
 const fxAmt = Object.fromEntries(EFFECTS.filter((e) => e.id).map((e) => [e.id, e.amt]));
+
+// --- SVG effects -------------------------------------------------------------------
+// These work on the outline as lists of points (P.polys), the way a vector
+// tool does: they reshape the points ("shape"), fill the letters with a
+// pattern ("fill"), or draw new lines behind ("back") or on top ("front").
+// Most of them answer to hits.
+const SVG_ALL = EFFECTS.filter((e) => e.svg).map((e) => e.id);
+const SVG_FILL = EFFECTS.filter((e) => e.svg === "fill").map((e) => e.id);
+function svgActive() { return SVG_ALL.some((id) => fxOn[id]); }
+function svgFillOn() { return SVG_FILL.some((id) => fxOn[id]); }
+// the same "random" number for the same n, so patterns hold still between hits
+const hash = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+let svgLevel = 0;        // the hits, fading slowly (Drip)
+let dashOff = 0, dashT = 0;
+const svgLayer = document.createElement("canvas");
+const svgCtx = svgLayer.getContext("2d");
+
+function polyPath(polys) {
+  const p = new Path2D();
+  for (const q of polys) {
+    p.moveTo(q[0], q[1]);
+    for (let k = 2; k < q.length; k += 2) p.lineTo(q[k], q[k + 1]);
+    p.closePath();
+  }
+  return p;
+}
+
+// The contour again, with a point every `step` px (straight lines get
+// points in between too, so they can bend).
+function densify(polys, step) {
+  return polys.map((q) => {
+    const r = [];
+    let carry = 0;
+    for (let k = 0; k < q.length; k += 2) {
+      const x0 = q[k], y0 = q[k + 1], x1 = q[(k + 2) % q.length], y1 = q[(k + 3) % q.length];
+      const len = Math.hypot(x1 - x0, y1 - y0);
+      let d = carry;
+      for (; d < len; d += step) r.push(x0 + ((x1 - x0) * d) / len, y0 + ((y1 - y0) * d) / len);
+      carry = d - len;
+    }
+    return r.length >= 6 ? r : q;
+  });
+}
+
+// Points every `step` px with the normal pointing away from the ink:
+// [x, y, nx, ny, x, y, nx, ny, …] per contour.
+function resample(P, step) {
+  const out = [];
+  for (const q of densify(P.polys, step)) {
+    const n = q.length / 2;
+    if (n < 3) continue;
+    const r = new Float32Array(n * 4);
+    for (let k = 0; k < n; k++) {
+      const a = (k + n - 1) % n, b = (k + 1) % n;
+      const dx = q[2 * b] - q[2 * a], dy = q[2 * b + 1] - q[2 * a + 1];
+      const len = Math.hypot(dx, dy) || 1;
+      r.set([q[2 * k], q[2 * k + 1], dy / len, -dx / len], k * 4);
+    }
+    // TrueType contours run so that this normal points outwards, but
+    // mirrored letters (3D spin) turn it round: check against the path.
+    let inside = 0;
+    for (let j = 0; j < 3; j++) {
+      const i = 4 * Math.floor(((j + 0.5) / 3) * n);
+      if (fxCtx.isPointInPath(P.path, r[i] + r[i + 2] * 1.5 * DPR, r[i + 1] + r[i + 3] * 1.5 * DPR)) inside++;
+    }
+    if (inside >= 2) for (let i = 0; i < r.length; i += 4) { r[i + 2] *= -1; r[i + 3] *= -1; }
+    out.push(r);
+  }
+  return out;
+}
+
+// "shape" effects: move the points themselves. Returns true if anything changed.
+function reshape(P, t, energy) {
+  const cx = (P.left + P.right) / 2, cy = (P.top + P.bottom) / 2;
+  let changed = false;
+  if (fxOn.twist) {
+    // Twist: the letters turn round the middle of the text, more near the centre
+    const R = Math.max(1, (P.right - P.left) / 2);
+    const tw = (0.35 * Math.sin(t * 0.9) + energy * 1.2) * fxAmt.twist * 1.6;
+    P.polys = densify(P.polys, 4 * DPR).map((q) => {
+      for (let k = 0; k < q.length; k += 2) {
+        const dx = q[k] - cx, dy = q[k + 1] - cy;
+        const a = tw * (1 - Math.min(1, Math.hypot(dx, dy) / R)) ** 2;
+        const c = Math.cos(a), s = Math.sin(a);
+        q[k] = cx + dx * c - dy * s; q[k + 1] = cy + dx * s + dy * c;
+      }
+      return q;
+    });
+    changed = true;
+  }
+  if (fxOn.ripple) {
+    // Ripple: a wave running along the outline, bigger on hits
+    const step = 3 * DPR, wl = (90 - 70 * fxAmt.ripple) * DPR;
+    const A = (1.5 + energy * 16) * DPR * (0.5 + fxAmt.ripple);
+    P.polys = densify(P.polys, step).map((q) => {
+      const n = q.length / 2, o = q.slice();
+      for (let k = 0; k < n; k++) {
+        const a = (k + n - 1) % n, b = (k + 1) % n;
+        const dx = q[2 * b] - q[2 * a], dy = q[2 * b + 1] - q[2 * a + 1];
+        const len = Math.hypot(dx, dy) || 1;
+        const d = A * Math.sin((k * step * Math.PI * 2) / wl - t * 6);
+        o[2 * k] += (dy / len) * d; o[2 * k + 1] -= (dx / len) * d;
+      }
+      return o;
+    });
+    changed = true;
+  }
+  if (fxOn.scatter) {
+    // Scatter: the outline breaks into pieces that jump apart on each hit
+    const chunk = Math.round(4 + (1 - fxAmt.scatter) * 30);
+    const mag = (0.6 + energy * 70 * fxAmt.scatter) * DPR;
+    let c = 0;
+    P.polys = densify(P.polys, 3 * DPR).map((q) => {
+      for (let k = 0; k < q.length; k += 2) {
+        if ((k / 2) % chunk === 0) c++;
+        q[k] += (hash(c * 13.7 + hits * 91.3) - 0.5) * 2 * mag;
+        q[k + 1] += (hash(c * 5.3 + hits * 17.9) - 0.5) * 2 * mag;
+      }
+      return q;
+    });
+    changed = true;
+  }
+  if (fxOn.circuit) {
+    // Circuit: every point snapped to a grid, joined by right angles only
+    const g = (4 + fxAmt.circuit * 22) * DPR * (1 + energy * 0.6);
+    P.polys = densify(P.polys, g / 2).map((q) => {
+      const o = [];
+      let px = null, py = null;
+      for (let k = 0; k < q.length; k += 2) {
+        const x = Math.round(q[k] / g) * g, y = Math.round(q[k + 1] / g) * g;
+        if (x === px && y === py) continue;
+        if (px !== null && x !== px && y !== py) o.push(x, py);
+        o.push(x, y); px = x; py = y;
+      }
+      return o.length >= 6 ? o : q;
+    });
+    changed = true;
+  }
+  return changed;
+}
+
+// Concentric lines along the edge, drawn on a separate layer: inside the
+// letters (Contour) or outside them (Border). `phase` makes them flow.
+function rings(P, col, gap, count, phase, inside) {
+  if (svgLayer.width !== W || svgLayer.height !== H) { svgLayer.width = W; svgLayer.height = H; }
+  const lc = svgCtx, lw = Math.max(1, 1.1 * DPR);
+  lc.clearRect(0, 0, W, H);
+  lc.lineJoin = "round";
+  lc.strokeStyle = lc.fillStyle = col;
+  for (let k = count; k >= 1; k--) {
+    const d = (k - phase) * gap;
+    if (d <= lw) continue;
+    lc.globalCompositeOperation = "source-over"; lc.lineWidth = 2 * d; lc.stroke(P.path);
+    lc.globalCompositeOperation = "destination-out"; lc.lineWidth = 2 * d - 2 * lw; lc.stroke(P.path);
+  }
+  lc.globalCompositeOperation = inside ? "destination-in" : "destination-out";
+  lc.fill(P.path);
+  lc.globalCompositeOperation = "source-over";
+  return svgLayer;
+}
+
+// Marching dash: the outline as dashes running round the letters
+function paintDash(c, P, col, t, energy) {
+  const dt = clamp(t - dashT, 0, 0.1);
+  dashT = t;
+  dashOff += dt * (30 + energy * 600) * DPR;
+  const d = (3 + fxAmt.dash * 30) * DPR;
+  c.setLineDash([d, d * 0.7]);
+  c.lineDashOffset = -dashOff;
+  c.strokeStyle = col;
+  c.lineWidth = Math.max(1.5 * DPR, settings.stroke * (4 / 3) * DPR) * (1 + energy * 1.5);
+  c.lineJoin = "round";
+  c.stroke(P.path);
+  c.setLineDash([]);
+}
+
+// "fill" effects: patterns inside the letters. Outline mode adds the outline.
+function paintSvgFill(c, P, col, t, energy) {
+  const m = P.capH * 0.3;
+  const x0 = P.left - m, x1 = P.right + m, y0 = P.top - m, y1 = P.bottom + m;
+  const h = P.bottom - P.top || 1;
+  c.save();
+  c.clip(P.path);
+  c.fillStyle = c.strokeStyle = col;
+  if (fxOn.halftone) {
+    // Halftone: a dot screen, light at the top, heavy at the bottom; hits swell it
+    const g = (5 + fxAmt.halftone * 26) * DPR;
+    c.beginPath();
+    let row = 0;
+    for (let y = y0; y < y1; y += g * 0.866, row++) {
+      const v = clamp((y - P.top) / h);
+      for (let x = x0 + ((row % 2) * g) / 2; x < x1; x += g) {
+        const r = g * 0.5 * clamp(0.18 + 0.55 * v + energy * 0.45 + 0.12 * Math.sin(t * 3 + x / (40 * DPR)), 0.05, 1.1);
+        c.moveTo(x + r, y); c.arc(x, y, r, 0, Math.PI * 2);
+      }
+    }
+    c.fill();
+  }
+  if (fxOn.hatch) {
+    // Hatch: diagonal lines that swing round on hits
+    const s = (3 + fxAmt.hatch * 16) * DPR, a = Math.PI / 4 + Math.sin(t * 0.6) * 0.25 + energy * 0.9;
+    const R = Math.hypot(x1 - x0, y1 - y0) / 2;
+    c.save();
+    c.translate((x0 + x1) / 2, (y0 + y1) / 2);
+    c.rotate(a);
+    c.lineWidth = Math.max(DPR, s * 0.3);
+    c.beginPath();
+    for (let y = -R + ((t * 10 * DPR) % s); y < R; y += s) { c.moveTo(-R, y); c.lineTo(R, y); }
+    c.stroke();
+    c.restore();
+  }
+  if (fxOn.stripes) {
+    // Stripes: horizontal bands rolling down, fatter on hits
+    const s = (4 + fxAmt.stripes * 36) * DPR, off = (t * 25 * DPR) % s;
+    for (let y = y0 - s + off; y < y1; y += s) c.fillRect(x0, y, x1 - x0, s * (0.35 + energy * 0.35));
+  }
+  if (fxOn.stipple) {
+    // Stipple: random dots, re-thrown faster the harder you play
+    const area = ((x1 - x0) * (y1 - y0)) / (DPR * DPR);
+    const n = Math.min(14000, Math.round(area * (0.002 + fxAmt.stipple * 0.02)));
+    const seed = Math.floor(t * (3 + energy * 30)), r = (0.8 + energy * 1.4) * DPR;
+    c.beginPath();
+    for (let k = 0; k < n; k++) c.rect(x0 + hash(k * 1.31 + seed * 7.7) * (x1 - x0), y0 + hash(k * 2.17 + seed * 3.3) * (y1 - y0), r, r);
+    c.fill();
+  }
+  if (fxOn.contour) {
+    // Contour: lines following the edge inwards, like a topographic map
+    const gap = (3 + fxAmt.contour * 12) * DPR * (1 + energy * 0.6);
+    c.drawImage(rings(P, col, gap, Math.min(40, Math.ceil((P.capH * 0.3) / gap) + 1), (t * 0.4) % 1, true), 0, 0);
+    c.lineWidth = 2.2 * DPR;
+    c.stroke(P.path);
+  }
+  c.restore();
+  if (!settings.fill) paint(c, P.path, col, false);
+}
+
+// "back" effects: drawn behind the letters
+function paintSvgBack(c, P, col, t, energy) {
+  c.save();
+  c.strokeStyle = c.fillStyle = col;
+  c.lineJoin = "round";
+  if (fxOn.blob) {
+    // Blob: the letters swollen and rounded off
+    c.lineWidth = (3 + fxAmt.blob * 24 + energy * 16) * DPR;
+    c.stroke(P.path);
+    c.fill(P.path);
+  }
+  if (fxOn.border) {
+    // Border: lines round the outside of the letters
+    const gap = (4 + fxAmt.border * 10) * DPR;
+    const count = 2 + Math.round(fxAmt.border * 6 + energy * 5);
+    c.drawImage(rings(P, col, gap, count, (t * 0.5) % 1, false), 0, 0);
+  }
+  if (fxOn.shadow) {
+    // Line shadow: the outline stepped away at a slowly turning angle
+    const n = Math.round(4 + fxAmt.shadow * 26);
+    const a = t * 0.4 + energy * 1.2, step = (1.2 + energy * 2.5) * DPR;
+    c.lineWidth = 0.8 * DPR;
+    for (let k = n; k >= 1; k--) {
+      c.save();
+      c.globalAlpha = 0.3 + 0.7 * (1 - k / n);
+      c.translate(Math.cos(a) * k * step, Math.sin(a) * k * step);
+      c.stroke(P.path);
+      c.restore();
+    }
+  }
+  if (fxOn.ghost) {
+    // Ghost: outline copies that drift, and jump on every hit
+    const n = 2 + Math.round(fxAmt.ghost * 8);
+    c.lineWidth = DPR;
+    for (let k = 1; k <= n; k++) {
+      const r = (6 + energy * 90) * DPR * fxAmt.ghost;
+      c.save();
+      c.globalAlpha = 0.6 * (1 - k / (n + 1));
+      c.translate((hash(k * 3.1 + hits * 0.7) - 0.5) * 2 * r + Math.sin(t * 1.5 + k) * 4 * DPR,
+                  (hash(k * 9.4 + hits * 1.3) - 0.5) * 2 * r + Math.cos(t * 1.2 + k) * 4 * DPR);
+      c.stroke(P.path);
+      c.restore();
+    }
+  }
+  c.restore();
+}
+
+// "front" effects: new marks along the edge, on top of the letters
+function paintSvgFront(c, P, col, t, energy) {
+  svgLevel = Math.max(energy, svgLevel * 0.992);
+  c.save();
+  c.strokeStyle = c.fillStyle = col;
+  c.lineCap = "round";
+  if (fxOn.beads) {
+    // Beads: a string of dots round the outline, pulsing
+    const step = (6 + fxAmt.beads * 24) * DPR;
+    c.beginPath();
+    for (const r of resample(P, step)) for (let i = 0; i < r.length; i += 4) {
+      const rad = step * (0.16 + energy * 0.3) * (0.8 + 0.2 * Math.sin(t * 5 + i * 0.1));
+      c.moveTo(r[i] + rad, r[i + 1]); c.arc(r[i], r[i + 1], rad, 0, Math.PI * 2);
+    }
+    c.fill();
+  }
+  if (fxOn.stitch) {
+    // Stitch: slanted ticks across the edge, like embroidery
+    const step = (5 + fxAmt.stitch * 14) * DPR, len = step * 0.9 * (1 + energy);
+    c.lineWidth = 1.2 * DPR;
+    c.beginPath();
+    for (const r of resample(P, step)) for (let i = 0; i < r.length; i += 4) {
+      const dx = (r[i + 2] - r[i + 3] * 0.5) * len * 0.5, dy = (r[i + 3] + r[i + 2] * 0.5) * len * 0.5;
+      c.moveTo(r[i] - dx, r[i + 1] - dy); c.lineTo(r[i] + dx, r[i + 1] + dy);
+    }
+    c.stroke();
+  }
+  if (fxOn.blast) {
+    // Blast: spikes shooting out of the edge; new ones on every hit
+    const step = (3 + (1 - fxAmt.blast) * 14) * DPR;
+    c.lineWidth = Math.max(1, 0.9 * DPR);
+    c.beginPath();
+    let gi = 0;
+    for (const r of resample(P, step)) for (let i = 0; i < r.length; i += 4, gi++) {
+      const L = (2 + hash(gi * 1.7 + hits * 13.1) ** 3 * (20 * fxAmt.blast + 160 * energy * fxAmt.blast)) * DPR;
+      c.moveTo(r[i], r[i + 1]); c.lineTo(r[i] + r[i + 2] * L, r[i + 1] + r[i + 3] * L);
+    }
+    c.stroke();
+  }
+  if (fxOn.drip) {
+    // Drip: paint running down from the bottom edges; hits make it run further
+    let gi = 0;
+    for (const r of resample(P, 5 * DPR)) for (let i = 0; i < r.length; i += 4, gi++) {
+      if (r[i + 3] < 0.6 || hash(gi * 3.3) > 0.2 + fxAmt.drip * 0.3) continue;
+      const len = hash(gi * 7.1) ** 2 * (15 + 220 * fxAmt.drip) * DPR * (0.15 + svgLevel);
+      const w = (1.5 + hash(gi * 5.3) * 4) * DPR;
+      c.lineWidth = w;
+      c.beginPath(); c.moveTo(r[i], r[i + 1] - w); c.lineTo(r[i], r[i + 1] + len); c.stroke();
+      c.beginPath(); c.arc(r[i], r[i + 1] + len, w * 0.9, 0, Math.PI * 2); c.fill();
+    }
+  }
+  if (fxOn.web) {
+    // Web: threads between points of the outline; re-strung on every hit
+    const pts = resample(P, 12 * DPR);
+    const all = [];
+    for (const r of pts) for (let i = 0; i < r.length; i += 4) all.push(r[i], r[i + 1]);
+    const n = all.length / 2, conn = 1 + Math.round(fxAmt.web * 5), maxD = P.capH * (0.5 + fxAmt.web);
+    c.lineWidth = 0.7 * DPR;
+    c.globalAlpha = 0.6;
+    c.beginPath();
+    for (let i = 0; i < n; i++) for (let k = 0; k < conn; k++) {
+      const j = Math.floor(hash(i * 1.13 + k * 7.77 + hits * 3.71) * n);
+      const x = all[2 * i], y = all[2 * i + 1], X = all[2 * j], Y = all[2 * j + 1];
+      if (Math.abs(X - x) + Math.abs(Y - y) > maxD) continue;
+      c.moveTo(x, y); c.lineTo(X, Y);
+    }
+    c.stroke();
+    c.globalAlpha = 1;
+  }
+  if (fxOn.zap && energy > 0.05) {
+    // Zap: lightning between points of the outline while a hit lasts
+    const all = [];
+    for (const r of resample(P, 10 * DPR)) for (let i = 0; i < r.length; i += 4) all.push(r[i], r[i + 1]);
+    const n = all.length / 2;
+    const bolts = Math.ceil((1 + fxAmt.zap * 9) * energy);
+    c.lineWidth = 1.5 * DPR;
+    c.shadowColor = col;
+    c.shadowBlur = 10 * DPR;
+    c.beginPath();
+    const bolt = (x0, y0, x1, y1, depth) => {
+      if (depth === 0) { c.lineTo(x1, y1); return; }
+      const off = Math.hypot(x1 - x0, y1 - y0) * 0.25;
+      const mx = (x0 + x1) / 2 + (Math.random() - 0.5) * off, my = (y0 + y1) / 2 + (Math.random() - 0.5) * off;
+      bolt(x0, y0, mx, my, depth - 1); bolt(mx, my, x1, y1, depth - 1);
+    };
+    for (let b = 0; b < bolts && n > 1; b++) {
+      const i = Math.floor(Math.random() * n), j = Math.floor(Math.random() * n);
+      c.moveTo(all[2 * i], all[2 * i + 1]);
+      bolt(all[2 * i], all[2 * i + 1], all[2 * j], all[2 * j + 1], 5);
+    }
+    c.stroke();
+  }
+  c.restore();
+}
 
 // --- Frame -------------------------------------------------------------------------
 let editing = false;
@@ -609,7 +1030,9 @@ function frame(now) {
       ctx.translate(2 * off, 0); paint(ctx, P.path, "#00e5ff", settings.fill);
       ctx.restore();
     }
+    if (P.polys) paintSvgBack(ctx, P, ink, t, energy);
     paintType(ctx, P, ink, back, t, now, energy);
+    if (P.polys) paintSvgFront(ctx, P, ink, t, energy);
     // caret while typing
     if (editing && caretPos && Math.floor(t * 1.8) % 2 === 0) {
       ctx.fillStyle = ink;
