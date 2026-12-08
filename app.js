@@ -305,35 +305,18 @@ function bass() {
 
 // The type itself, with the "light" and "fill" effects.
 function paintType(c, P, ink, back, t, now, energy) {
-  const dark = isDark(back);
-  let col = ink;
+  const col = ink;
+  // Flicker: like a failing light the letters drop out for a frame now and
+  // then (all or nothing, no half tones), more often on hits
+  if (fxOn.neon && Math.random() < 0.06 * fxAmt.neon + energy * 0.25 * fxAmt.neon) return;
   c.save();
-  // Neon: a cycling neon colour, a glow, and random electrical stutters
-  if (fxOn.neon) {
-    col = `hsl(${(t * 40) % 360}, 100%, ${dark ? 62 : 48}%)`;
-    if (Math.random() < 0.06 * fxAmt.neon + energy * 0.12 * fxAmt.neon) c.globalAlpha = 0.15 + Math.random() * 0.4;
-    c.shadowColor = col;
-    c.shadowBlur = (8 + 22 * fxAmt.neon) * DPR;
-  }
-  // Bloom: a soft halo that blows out on strong hits
-  if (fxOn.bloom && energy > 0.01) {
-    c.save();
-    c.shadowColor = col;
-    c.shadowBlur = (20 + energy * 110) * fxAmt.bloom * DPR;
-    c.globalAlpha *= Math.min(1, 0.3 + energy);
-    c.fillStyle = col;
-    c.fill(P.path);
-    c.fill(P.path);
-    c.restore();
-  }
-  if (fxOn.chrome) paintChrome(c, P, t, energy);
+  if (fxOn.chrome) paintExtrude(c, P, col, back, t, energy);
   else if (fxOn.spectrum) paintSpectrum(c, P, col, t);
   else if (fxOn.laser) {
     // Laser trace: after each hit the outline draws itself again
     const p = clamp((now - lastHitAt) / (150 + (1 - fxAmt.laser) * 1000));
     const len = P.capH * 5;
     c.setLineDash([Math.max(0.5, p * len), len * 4]);
-    if (!fxOn.neon) { c.shadowColor = col; c.shadowBlur = 6 * DPR; }
     paint(c, P.path, col, false);
     c.setLineDash([]);
   } else if (fxOn.dash) paintDash(c, P, col, t, energy);
@@ -342,29 +325,25 @@ function paintType(c, P, ink, back, t, now, energy) {
   c.restore();
 }
 
-// Chrome: an extruded, mirror-like metal letter (always filled)
-function paintChrome(c, P, t, energy) {
-  const depth = Math.round((6 + 22 * fxAmt.chrome) * (1 + energy * 0.7));
+// Extrude: a solid block letter, the depth swinging round; the face is
+// back colour with an ink outline, so it stays pure two-colour
+function paintExtrude(c, P, col, back, t, energy) {
+  const depth = Math.round((6 + 30 * fxAmt.chrome) * (1 + energy * 0.8));
+  const a = Math.PI / 4 + Math.sin(t * 0.8) * 0.5;
+  const dx = Math.cos(a) * DPR, dy = Math.sin(a) * DPR;
+  c.fillStyle = c.strokeStyle = col;
+  c.lineJoin = "round";
+  c.lineWidth = 2 * DPR;
   for (let k = depth; k > 0; k--) {
-    const f = k / depth, v = Math.round(20 + 70 * (1 - f));
     c.save();
-    c.translate(k * 0.9 * DPR, k * 0.9 * DPR);
-    c.fillStyle = `rgb(${v},${v + 4},${v + 10})`;
+    c.translate(k * dx, k * dy);
     c.fill(P.path);
+    c.stroke(P.path);
     c.restore();
   }
-  const h = P.bottom - P.top || 1;
-  const g = c.createLinearGradient(0, P.top - h * 0.1, 0, P.bottom + h * 0.1);
-  const shine = 0.47 + Math.sin(t * 1.3) * 0.08;      // the horizon moves a little
-  g.addColorStop(0, "#ffffff");
-  g.addColorStop(Math.max(0.05, shine - 0.25), "#c9ced6");
-  g.addColorStop(shine, "#3b4048");
-  g.addColorStop(Math.min(0.95, shine + 0.05), "#8d95a1");
-  g.addColorStop(1, "#f5f7fa");
-  c.fillStyle = g;
+  c.fillStyle = back;
   c.fill(P.path);
-  c.strokeStyle = "rgba(255,255,255,0.85)";
-  c.lineWidth = DPR;
+  c.lineWidth = 1.5 * DPR;
   c.stroke(P.path);
 }
 
@@ -421,35 +400,10 @@ function scramblePool(font) {
   return pools.get(font);
 }
 
-// Code rain: falling columns of characters behind the type
-const rain = { cols: [] };
-function drawRain(c, ink, t, energy) {
-  const size = Math.round(18 * DPR);
-  const n = Math.ceil(W / size);
-  if (rain.cols.length !== n) rain.cols = Array.from({ length: n }, () => ({ y: Math.random() * H, v: 0.4 + Math.random() * 1.4 }));
-  const chars = [...(settings.text.replace(/\s/g, "") || "SEGMENTOR")].concat(["0", "1"]);
-  const trail = 14;
-  c.save();
-  c.font = `${size}px Segmentor, monospace`;
-  c.textAlign = "center";
-  c.fillStyle = ink;
-  rain.cols.forEach((col, i) => {
-    col.y += col.v * (1.5 + energy * 14) * (0.4 + fxAmt.rain) * DPR;
-    if (col.y - trail * size > H) { col.y = -Math.random() * H * 0.5; col.v = 0.4 + Math.random() * 1.4; }
-    for (let k = 0; k < trail; k++) {
-      const y = col.y - k * size;
-      if (y < -size || y > H + size) continue;
-      c.globalAlpha = (k === 0 ? 0.9 : 0.55 * (1 - k / trail)) * (0.25 + fxAmt.rain * 0.6);
-      const ch = k === 0 ? chars[Math.floor(Math.random() * chars.length)]
-        : chars[(i * 7 + Math.floor(col.y / size) - k + chars.length * 99) % chars.length];
-      c.fillText(ch, i * size + size / 2, y);
-    }
-  });
-  c.restore();
-}
 
 // Echo: copies of the last frames' outlines, fading out
 const echoes = [];
+const trailPaths = [];
 let echoTick = 0;
 
 // BPM strobe: flashes on the beat (BPM slider, or tap T in time)
@@ -481,7 +435,6 @@ function cover(c, src, sw, sh, mirror = false) {
 function drawPattern(c, ink, t, energy) {
   const u = Math.round((40 + energy * 30) * DPR);
   c.save();
-  c.globalAlpha = 0.14 + energy * 0.5;
   c.strokeStyle = c.fillStyle = ink;
   c.lineWidth = DPR;
   const cx = W / 2, cy = H / 2;
@@ -503,7 +456,6 @@ function drawPattern(c, ink, t, energy) {
       break;
     }
     case "checker":
-      c.globalAlpha *= 0.6;
       for (let x = 0, i = 0; x < W; x += u, i++) for (let y = 0, j = 0; y < H; y += u, j++)
         if ((i + j) % 2) c.fillRect(x, y, u, u);
       break;
@@ -530,25 +482,23 @@ const EFFECTS = [
   { id: "bounce", name: "Bass bounce", amt: 0.5, hint: "pads 1–3 or the lows" },
   { id: "shake", name: "Shake", amt: 0.4 },
   { group: "GLITCH" },
-  { id: "rgb", name: "RGB split", amt: 0.5 },
+  { id: "rgb", name: "Split", amt: 0.5, hint: "outline copies on hits" },
   { id: "glitch", name: "Block glitch", amt: 0.5 },
   { id: "smear", name: "Pixel smear", amt: 0.5, hint: "past half: also vertical" },
   { id: "scramble", name: "Scramble", amt: 0.4 },
   { group: "LIGHT" },
-  { id: "neon", name: "Neon flicker", amt: 0.5 },
+  { id: "neon", name: "Flicker", amt: 0.5 },
   { id: "laser", name: "Laser trace", amt: 0.5 },
-  { id: "bloom", name: "Bloom", amt: 0.6 },
-  { id: "chrome", name: "Chrome", amt: 0.5 },
+  { id: "chrome", name: "Extrude", amt: 0.5 },
   { group: "SOUND" },
   { id: "spectrum", name: "Spectrum fill", amt: 0.6, hint: "INPUT on: the music" },
   { id: "bpm", name: "BPM strobe", amt: 0.6, bpm: true },
   { id: "strobe", name: "Hit strobe", amt: 0.5 },
   { group: "TRAILS" },
-  { id: "trails", name: "Trails", amt: 0.6 },
+  { id: "trails", name: "Trails", amt: 0.6, hint: "outlines of past frames" },
   { id: "feedback", name: "Feedback", amt: 0.6 },
   { id: "echo", name: "Echo", amt: 0.6 },
   { group: "SCREEN" },
-  { id: "rain", name: "Code rain", amt: 0.5 },
   { id: "mirror", name: "Mirror", amt: 0.5, hint: "past half: four-way" },
   { id: "invert", name: "Invert", amt: 1 },
   // SVG: vector effects on the letter outlines, inspired by Käik's
@@ -837,7 +787,6 @@ function paintSvgBack(c, P, col, t, energy) {
     c.lineWidth = 0.8 * DPR;
     for (let k = n; k >= 1; k--) {
       c.save();
-      c.globalAlpha = 0.3 + 0.7 * (1 - k / n);
       c.translate(Math.cos(a) * k * step, Math.sin(a) * k * step);
       c.stroke(P.path);
       c.restore();
@@ -850,7 +799,6 @@ function paintSvgBack(c, P, col, t, energy) {
     for (let k = 1; k <= n; k++) {
       const r = (6 + energy * 90) * DPR * fxAmt.ghost;
       c.save();
-      c.globalAlpha = 0.6 * (1 - k / (n + 1));
       c.translate((hash(k * 3.1 + hits * 0.7) - 0.5) * 2 * r + Math.sin(t * 1.5 + k) * 4 * DPR,
                   (hash(k * 9.4 + hits * 1.3) - 0.5) * 2 * r + Math.cos(t * 1.2 + k) * 4 * DPR);
       c.stroke(P.path);
@@ -918,7 +866,6 @@ function paintSvgFront(c, P, col, t, energy) {
     for (const r of pts) for (let i = 0; i < r.length; i += 4) all.push(r[i], r[i + 1]);
     const n = all.length / 2, conn = 1 + Math.round(fxAmt.web * 5), maxD = P.capH * (0.5 + fxAmt.web);
     c.lineWidth = 0.7 * DPR;
-    c.globalAlpha = 0.6;
     c.beginPath();
     for (let i = 0; i < n; i++) for (let k = 0; k < conn; k++) {
       const j = Math.floor(hash(i * 1.13 + k * 7.77 + hits * 3.71) * n);
@@ -927,7 +874,6 @@ function paintSvgFront(c, P, col, t, energy) {
       c.moveTo(x, y); c.lineTo(X, Y);
     }
     c.stroke();
-    c.globalAlpha = 1;
   }
   if (fxOn.zap && energy > 0.05) {
     // Zap: lightning between points of the outline while a hit lasts
@@ -936,8 +882,6 @@ function paintSvgFront(c, P, col, t, energy) {
     const n = all.length / 2;
     const bolts = Math.ceil((1 + fxAmt.zap * 9) * energy);
     c.lineWidth = 1.5 * DPR;
-    c.shadowColor = col;
-    c.shadowBlur = 10 * DPR;
     c.beginPath();
     const bolt = (x0, y0, x1, y1, depth) => {
       if (depth === 0) { c.lineTo(x1, y1); return; }
@@ -973,9 +917,8 @@ function frame(now) {
   const { back, ink } = colours();
   const font = fonts[settings.style];
 
-  // 1. background (see-through when Trails is on, so old frames linger)
+  // 1. background
   ctx.save();
-  ctx.globalAlpha = fxOn.trails ? 1 - fxAmt.trails * 0.92 : 1;
   ctx.fillStyle = back;
   ctx.fillRect(0, 0, W, H);
   if (bg.kind === "pattern") drawPattern(ctx, ink, t, energy);
@@ -989,12 +932,11 @@ function frame(now) {
   }
   ctx.restore();
 
-  if (fxOn.rain) drawRain(ctx, ink, t, energy);
 
   // 2. feedback: last frame, slightly larger and turned, behind the type
   if (fxOn.feedback) {
     ctx.save();
-    ctx.globalAlpha = 0.55 + fxAmt.feedback * 0.4;
+    ctx.imageSmoothingEnabled = false;
     ctx.translate(W / 2, H / 2);
     ctx.rotate((0.004 + energy * 0.02) * fxAmt.feedback);
     const z = 1 + (0.01 + energy * 0.05) * fxAmt.feedback;
@@ -1014,7 +956,6 @@ function frame(now) {
     if (fxOn.echo) {
       echoes.forEach((p, k) => {
         ctx.save();
-        ctx.globalAlpha = ((k + 1) / (echoes.length + 1)) * fxAmt.echo * 0.7;
         const z = 1 + (echoes.length - k) * 0.012 * fxAmt.echo;
         ctx.translate(W / 2, H / 2); ctx.scale(z, z); ctx.translate(-W / 2, -H / 2);
         paint(ctx, p, ink, false);
@@ -1022,12 +963,19 @@ function frame(now) {
       });
       if (++echoTick % 3 === 0) { echoes.push(P.path); if (echoes.length > 8) echoes.shift(); }
     } else echoes.length = 0;
+    if (fxOn.trails) {
+      // Trails: thin outlines of the last frames, more with the slider
+      trailPaths.forEach((p) => paint(ctx, p, ink, false));
+      trailPaths.push(P.path);
+      while (trailPaths.length > 2 + Math.round(fxAmt.trails * 24)) trailPaths.shift();
+    } else trailPaths.length = 0;
     if (fxOn.rgb && energy > 0.01) {
+      // Split: outline copies jumping left and right on hits (was RGB split)
       const off = fxAmt.rgb * (4 + energy * 30) * DPR;
       ctx.save();
-      ctx.globalCompositeOperation = isDark(back) ? "screen" : "multiply";
-      ctx.translate(-off, 0); paint(ctx, P.path, "#ff0040", settings.fill);
-      ctx.translate(2 * off, 0); paint(ctx, P.path, "#00e5ff", settings.fill);
+      for (const d of [-off, off, -off * 2, off * 2].slice(0, fxAmt.rgb > 0.5 ? 4 : 2)) {
+        ctx.save(); ctx.translate(d, 0); paint(ctx, P.path, ink, false); ctx.restore();
+      }
       ctx.restore();
     }
     if (P.polys) paintSvgBack(ctx, P, ink, t, energy);
@@ -1090,19 +1038,17 @@ function frame(now) {
   if (fxOn.bpm) {
     const beat = 60000 / tempo.bpm;
     const phase = (((now - tempo.origin) % beat) + beat) % beat / beat;
-    if (phase < 0.14) {
+    if (phase < 0.03 + fxAmt.bpm * 0.2) {
       ctx.save();
       ctx.globalCompositeOperation = "difference";
-      ctx.globalAlpha = fxAmt.bpm * (1 - phase / 0.14);
       ctx.fillStyle = "#fff";
       ctx.fillRect(0, 0, W, H);
       ctx.restore();
     }
   }
-  if (fxOn.strobe && flash > 0.05) {
+  if (fxOn.strobe && flash > 0.95 - fxAmt.strobe * 0.85) {
     ctx.save();
     ctx.globalCompositeOperation = "difference";
-    ctx.globalAlpha = flash * fxAmt.strobe;
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, W, H);
     ctx.restore();
@@ -1111,7 +1057,6 @@ function frame(now) {
   if (fxOn.invert) {
     ctx.save();
     ctx.globalCompositeOperation = "difference";
-    ctx.globalAlpha = fxAmt.invert;
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, W, H);
     ctx.restore();
