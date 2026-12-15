@@ -7,7 +7,7 @@
   <meta name="description" content="Segmentor: a variable typeface you play like a drum kit. Nine pads, nine axes, five styles. By Mălin Neamțu.">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="preload" href="fonts/Segmentor.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="style.css?v=1796761812">
+  <link rel="stylesheet" href="style.css?v=1797256082">
 </head>
 <body>
 <aside class="menu" id="menu">
@@ -47,7 +47,9 @@
     <h2>TYPE</h2>
     <label class="row">Decay <input type="range" min="60" max="1500" step="10" value="250" data-decay></label>
     <label class="row">Size <input type="range" min="0.2" max="1.6" step="0.01" value="1" data-size></label>
-    <label class="row">Outline <input type="range" min="0.5" max="8" step="0.25" value="1" data-stroke><output data-stroke-out>1 pt</output></label>
+    <label class="row">Outline <input type="range" min="0" max="8" step="0.25" value="2" data-stroke><output data-stroke-out>2 pt</output></label>
+    <label class="row">Fill <span data-fill-style>03</span> <input type="color" value="#3e36eb" data-fill-color></label>
+    <button type="button" class="btn" data-fill-reset>Default colours</button>
   </section>
 
     <section class="panel" data-panel="camera" hidden>
@@ -118,6 +120,6 @@
   <p class="rec-dot" data-rec-dot hidden>● REC <span data-rec-time>00:00</span></p>
 </main>
 
-<script type="module" src="app.js?v=1796761812"></script>
+<script type="module" src="app.js?v=1797256082"></script>
 </body>
 </html>

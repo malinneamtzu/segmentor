@@ -28,7 +28,8 @@ const settings = Object.assign({
   style: 2,                // Segmentor-03
   theme: "light",
   fill: true,               // filled by default (outline: the left square, bottom right)
-  stroke: 1,                // pt
+  stroke: 2,                // pt; when filled, the stroke sits under the fill (as InDesign "outside")
+  fills: null,              // fill colour per style, see STYLE_FILLS
   keys: DEFAULT_KEYS,
   notes: [60, 61, 62, 63, 64, 65, 66, 67, 68],   // MIDI notes, as in the 2025 version
   sounds: ["kick", "snare", "hatClosed", "tomLow", "clap", "hatOpen", "rim", "tomHigh", "crash"],
@@ -36,6 +37,10 @@ const settings = Object.assign({
   decay: 250,
   size: 1,
 }, load());
+// Default fill per style, as in the portfolio/specimen PDF (Segmentor-01…05)
+const STYLE_FILLS = ["#ffd026", "#f72653", "#3e36eb", "#2fac60", "#ff93e2"];
+if (!Array.isArray(settings.fills) || settings.fills.length !== STYLE_FILLS.length) settings.fills = STYLE_FILLS.slice();
+const styleFill = () => settings.fills[settings.style] || STYLE_FILLS[settings.style];
 function load() { try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch (e) { return {}; } }
 function save() { try { localStorage.setItem(STORE, JSON.stringify(settings)); } catch (e) { /* private mode */ } }
 
@@ -286,12 +291,23 @@ function buildPath(font, text, t, energy) {
   return P;
 }
 
-// Plain fill or outline (1 pt = 1.333 css px)
-function paint(c, path, colour, fill) {
-  if (fill) { c.fillStyle = colour; c.fill(path, "nonzero"); }
-  else {
+// Plain fill or outline (1 pt = 1.333 css px). With a fill colour the
+// stroke goes under the fill, like an InDesign "outside" stroke: drawn at
+// double width first, the fill then covers its inner half (and the
+// overlaps between the segments).
+function paint(c, path, colour, fill, fillColour) {
+  if (fill) {
+    if (fillColour && settings.stroke > 0) {
+      c.strokeStyle = colour;
+      c.lineWidth = 2 * settings.stroke * (4 / 3) * DPR;
+      c.lineJoin = "round";
+      c.stroke(path);
+    }
+    c.fillStyle = fillColour || colour;
+    c.fill(path, "nonzero");
+  } else {
     c.strokeStyle = colour;
-    c.lineWidth = settings.stroke * (4 / 3) * DPR;
+    c.lineWidth = Math.max(0.5, settings.stroke) * (4 / 3) * DPR;
     c.lineJoin = "round";
     c.stroke(path);
   }
@@ -321,7 +337,7 @@ function paintType(c, P, ink, back, t, now, energy) {
     c.setLineDash([]);
   } else if (fxOn.dash) paintDash(c, P, col, t, energy);
   else if (svgFillOn()) paintSvgFill(c, P, col, t, energy);
-  else paint(c, P.path, col, settings.fill);
+  else paint(c, P.path, col, settings.fill, styleFill());
   c.restore();
 }
 
@@ -341,6 +357,7 @@ function paintExtrude(c, P, col, back, t, energy) {
     c.stroke(P.path);
     c.restore();
   }
+  if (settings.fill) { paint(c, P.path, col, true, styleFill()); return; }   // coloured face, stroke under it
   c.fillStyle = back;
   c.fill(P.path);
   c.lineWidth = 1.5 * DPR;
@@ -1321,6 +1338,10 @@ function buildStyles() {
 }
 function markStyle() {
   $$("[data-styles] button").forEach((b, i) => b.setAttribute("aria-pressed", String(i === settings.style)));
+  const f = $("[data-fill-color]");
+  if (f) f.value = styleFill();
+  const n = $("[data-fill-style]");
+  if (n) n.textContent = String(settings.style + 1).padStart(2, "0");
 }
 function setStyle(i) {
   settings.style = ((i % STYLE_COUNT) + STYLE_COUNT) % STYLE_COUNT;
@@ -1517,6 +1538,10 @@ strokeOut.textContent = settings.stroke + " pt";
 decayIn.addEventListener("input", () => { settings.decay = +decayIn.value; save(); });
 sizeIn.addEventListener("input", () => { settings.size = +sizeIn.value; save(); });
 strokeIn.addEventListener("input", () => { settings.stroke = +strokeIn.value; strokeOut.textContent = settings.stroke + " pt"; save(); });
+const fillColorIn = $("[data-fill-color]");
+fillColorIn.value = styleFill();
+fillColorIn.addEventListener("input", () => { settings.fills[settings.style] = fillColorIn.value; save(); });
+$("[data-fill-reset]").addEventListener("click", () => { settings.fills = STYLE_FILLS.slice(); fillColorIn.value = styleFill(); save(); });
 const volumeIn = $("[data-volume]");
 volumeIn.value = settings.volume;
 volumeIn.addEventListener("input", () => { settings.volume = +volumeIn.value; if (audio) audio.master.gain.value = settings.volume; save(); });
