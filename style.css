@@ -15,9 +15,17 @@
   --ink: #000;
   --soft: rgba(0, 0, 0, 0.45);
   --line: rgba(0, 0, 0, 0.18);
-  --hover: #ff3ea5;
+  --hover: var(--ink);       /* UI is black only: hover = underline */
   --menu-w: 280px;
   --font: "Segmentor", ui-monospace, monospace;
+  color-scheme: light;
+}
+:root[data-theme="color"] {
+  /* default: the grey of the Segmentor pages, black UI */
+  --bg: #dcdbdc;
+  --ink: #000;
+  --soft: rgba(0, 0, 0, 0.5);
+  --line: rgba(0, 0, 0, 0.22);
   color-scheme: light;
 }
 :root[data-theme="dark"] {
@@ -85,8 +93,8 @@ button { background: none; border: 0; padding: 0; cursor: pointer; }
   letter-spacing: 0.02em;
   padding: 2px 0;
 }
-.menu-item:hover, .menu-item:focus-visible { color: var(--hover); outline: none; }
-.menu-item.is-on { color: var(--hover); }
+.menu-item:hover, .menu-item:focus-visible, .menu-item.is-on { text-decoration: underline; text-underline-offset: 4px; outline: none; }
+.menu-back:hover, .menu-toggle:hover, .perform-exit:hover, .menu-foot a:hover, .styles button:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 .panel h2 {
   font-size: 15px;
@@ -173,13 +181,13 @@ input[type="color"] {
   text-align: center;
   text-transform: uppercase;
 }
-.key-chip.is-learning { background: var(--hover); border-color: var(--hover); color: #000; }
+.key-chip.is-learning { background: var(--ink); border-color: var(--ink); color: var(--bg); }
 .pad-list .note { color: var(--soft); font-size: 11px; }
 .sound-list select { flex: 1; min-width: 0; }
 .sound-list label.load { font-size: 11px; color: var(--soft); cursor: pointer; white-space: nowrap; }
 .sound-list label.load:hover { color: var(--ink); }
 .sound-list label.load input { display: none; }
-.sound-list .sample-on { color: var(--hover); }
+.sound-list .sample-on { color: var(--ink); text-decoration: underline; }
 
 .pad-box { border: 1px solid var(--ink); padding: 10px; margin: 14px 0 4px; }
 .pads { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
@@ -234,10 +242,15 @@ input[type="color"] {
 .sq-theme { background: var(--ink); }
 .sq-fill { background: transparent; }
 body.is-fill .sq-fill { background: var(--ink); box-shadow: inset 0 0 0 4px var(--bg); }
-.sq:hover { border-color: var(--hover); }
+.sq:hover { box-shadow: 0 0 0 1.5px var(--ink); }
+/* Colour square: the type colour on the grey; swapped when inverted */
+.sq-colour { background: var(--type-fill, #ffd026); box-shadow: inset 0 0 0 4px #dcdbdc; }
+.sq-colour:hover { box-shadow: inset 0 0 0 4px #dcdbdc, 0 0 0 1.5px var(--ink); }
+body.is-invert .sq-colour { background: #dcdbdc; box-shadow: inset 0 0 0 4px var(--type-fill, #ffd026); }
+body.is-invert .sq-colour:hover { box-shadow: inset 0 0 0 4px var(--type-fill, #ffd026), 0 0 0 1.5px var(--ink); }
 .rec-dot {
   position: absolute; top: 14px; right: 18px; margin: 0;
-  color: #ff2a1a; font-size: 13px; letter-spacing: 0.04em;
+  color: var(--ink); font-size: 13px; letter-spacing: 0.04em;
 }
 .perform-exit {
   position: absolute; top: 18px; left: 16px; display: none;

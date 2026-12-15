@@ -23,12 +23,19 @@ const body = document.body;
 // --- Settings (remembered in this browser) ---------------------------------
 const STORE = "segmentor-vj-v1";
 const DEFAULT_KEYS = ["q", "w", "e", "a", "s", "d", "z", "x", "c"];
+// v2: colour mode became the default; older saved looks (style, theme,
+// outline, fill) are dropped once so everyone starts from it. Keys, MIDI
+// notes and sounds are kept.
+const SETTINGS_V = 2;
+const stored = load();
+if (stored.v !== SETTINGS_V) for (const k of ["style", "theme", "stroke", "fill", "fills", "invert"]) delete stored[k];
 const settings = Object.assign({
   text: "Segmentor",
-  style: 2,                // Segmentor-03
-  theme: "light",
+  style: 0,                // Segmentor-01
+  theme: "color",           // "color" (grey + style colour), "light" or "dark"
+  invert: false,            // colour mode swapped: style colour behind, grey type
   fill: true,               // filled by default (outline: the left square, bottom right)
-  stroke: 2,                // pt; when filled, the stroke sits under the fill (as InDesign "outside")
+  stroke: 1,                // pt; when filled, the stroke sits under the fill (as InDesign "outside")
   fills: null,              // fill colour per style, see STYLE_FILLS
   keys: DEFAULT_KEYS,
   notes: [60, 61, 62, 63, 64, 65, 66, 67, 68],   // MIDI notes, as in the 2025 version
@@ -36,11 +43,15 @@ const settings = Object.assign({
   volume: 0.8,
   decay: 250,
   size: 1,
-}, load());
+}, stored, { v: SETTINGS_V });
 // Default fill per style, as in the portfolio/specimen PDF (Segmentor-01…05)
 const STYLE_FILLS = ["#ffd026", "#f72653", "#3e36eb", "#2fac60", "#ff93e2"];
 if (!Array.isArray(settings.fills) || settings.fills.length !== STYLE_FILLS.length) settings.fills = STYLE_FILLS.slice();
 const styleFill = () => settings.fills[settings.style] || STYLE_FILLS[settings.style];
+// The grey of the Segmentor pages in the portfolio (InDesign swatch DCDBDC)
+const GREY = "#dcdbdc";
+// Fill of the letters: only in colour mode; black/white modes stay plain
+const typeFill = () => (settings.theme !== "color" ? null : settings.invert ? GREY : styleFill());
 function load() { try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch (e) { return {}; } }
 function save() { try { localStorage.setItem(STORE, JSON.stringify(settings)); } catch (e) { /* private mode */ } }
 
@@ -127,6 +138,7 @@ const bg = { kind: "none", color: "#2b3fd6", ink: "#fafafa", pattern: "grid", me
 function colours() {
   const dark = settings.theme === "dark";
   if (bg.kind === "color") return { back: bg.color, ink: bg.ink };
+  if (settings.theme === "color") return { back: settings.invert ? styleFill() : GREY, ink: "#000" };
   return { back: dark ? "#000" : "#fff", ink: dark ? "#fff" : "#000" };
 }
 
@@ -337,7 +349,7 @@ function paintType(c, P, ink, back, t, now, energy) {
     c.setLineDash([]);
   } else if (fxOn.dash) paintDash(c, P, col, t, energy);
   else if (svgFillOn()) paintSvgFill(c, P, col, t, energy);
-  else paint(c, P.path, col, settings.fill, styleFill());
+  else paint(c, P.path, col, settings.fill, typeFill());
   c.restore();
 }
 
@@ -357,7 +369,7 @@ function paintExtrude(c, P, col, back, t, energy) {
     c.stroke(P.path);
     c.restore();
   }
-  if (settings.fill) { paint(c, P.path, col, true, styleFill()); return; }   // coloured face, stroke under it
+  if (settings.fill && typeFill()) { paint(c, P.path, col, true, typeFill()); return; }   // coloured face, stroke under it
   c.fillStyle = back;
   c.fill(P.path);
   c.lineWidth = 1.5 * DPR;
@@ -1317,10 +1329,12 @@ function flashPad(i) {
   const b = padButtons[i];
   if (!b) return;
   b.classList.add("is-hit");
-  b.style.backgroundColor = randomColour();
+  b.style.backgroundColor = "var(--ink)";
+  b.style.color = "var(--bg)";
   requestAnimationFrame(() => requestAnimationFrame(() => {
     b.classList.remove("is-hit");
     b.style.backgroundColor = "";
+    b.style.color = "";
   }));
 }
 
@@ -1342,6 +1356,7 @@ function markStyle() {
   if (f) f.value = styleFill();
   const n = $("[data-fill-style]");
   if (n) n.textContent = String(settings.style + 1).padStart(2, "0");
+  root.style.setProperty("--type-fill", styleFill());
 }
 function setStyle(i) {
   settings.style = ((i % STYLE_COUNT) + STYLE_COUNT) % STYLE_COUNT;
@@ -1466,9 +1481,6 @@ function openPanel(name) {
 }
 $$("[data-open]").forEach((b) => b.addEventListener("click", () => openPanel(b.dataset.open)));
 back.addEventListener("click", () => openPanel("main"));
-// glitchy hover colours, as in the presentation
-$$(".menu button, .menu a").forEach((el) =>
-  el.addEventListener("pointerenter", () => root.style.setProperty("--hover", randomColour())));
 
 $$("[data-toggle-menu]").forEach((b) => b.addEventListener("click", () => {
   if (body.classList.contains("perform")) setPerform(false);
@@ -1498,8 +1510,18 @@ $("[data-action=perform]").addEventListener("click", () => setPerform(true));
 function applyTheme() {
   root.dataset.theme = settings.theme;
   body.classList.toggle("is-fill", settings.fill);
+  body.classList.toggle("is-invert", settings.theme === "color" && settings.invert);
+  root.style.setProperty("--type-fill", styleFill());
+  $("[data-colour-toggle]").setAttribute("aria-pressed", String(settings.theme === "color"));
 }
-$("[data-theme-toggle]").addEventListener("click", () => { settings.theme = settings.theme === "dark" ? "light" : "dark"; applyTheme(); save(); });
+// Black/white square: plain black or white, as before (from colour mode it starts with light)
+$("[data-theme-toggle]").addEventListener("click", () => { settings.theme = settings.theme === "light" ? "dark" : "light"; applyTheme(); save(); });
+// Colour square: back to colour mode; when already there, swap the colour and the grey
+$("[data-colour-toggle]").addEventListener("click", () => {
+  if (settings.theme === "color") settings.invert = !settings.invert;
+  else { settings.theme = "color"; settings.invert = false; }
+  applyTheme(); save();
+});
 $("[data-fill]").addEventListener("click", () => { settings.fill = !settings.fill; applyTheme(); save(); });
 
 // --- Effects panel ----------------------------------------------------------------------
@@ -1540,8 +1562,8 @@ sizeIn.addEventListener("input", () => { settings.size = +sizeIn.value; save(); 
 strokeIn.addEventListener("input", () => { settings.stroke = +strokeIn.value; strokeOut.textContent = settings.stroke + " pt"; save(); });
 const fillColorIn = $("[data-fill-color]");
 fillColorIn.value = styleFill();
-fillColorIn.addEventListener("input", () => { settings.fills[settings.style] = fillColorIn.value; save(); });
-$("[data-fill-reset]").addEventListener("click", () => { settings.fills = STYLE_FILLS.slice(); fillColorIn.value = styleFill(); save(); });
+fillColorIn.addEventListener("input", () => { settings.fills[settings.style] = fillColorIn.value; root.style.setProperty("--type-fill", styleFill()); save(); });
+$("[data-fill-reset]").addEventListener("click", () => { settings.fills = STYLE_FILLS.slice(); fillColorIn.value = styleFill(); root.style.setProperty("--type-fill", styleFill()); save(); });
 const volumeIn = $("[data-volume]");
 volumeIn.value = settings.volume;
 volumeIn.addEventListener("input", () => { settings.volume = +volumeIn.value; if (audio) audio.master.gain.value = settings.volume; save(); });
